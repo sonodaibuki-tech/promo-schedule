@@ -42,7 +42,6 @@ header { background: var(--point); color: white; padding: 8px 12px; display: fle
 @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
 #initialLoader { position: fixed; inset: 0; background: white; z-index: 5000; display: flex; flex-direction: column; justify-content: center; align-items: center; }
 </style>
-<script src="https://unpkg.com/html5-qrcode"></script>
 </head>
 <body>
 <div id="initialLoader">
@@ -178,7 +177,26 @@ const TODAY = new Date(); TODAY.setHours(0,0,0,0);
 let masterData = [];
 let html5QrCode;
 
-window.onload = () => {
+// JAN検索でしか使わないQRスキャナー用ライブラリ(html5-qrcode)は、
+// 起動速度改善のため「JAN検索」ボタンが押されたタイミングで初めて読み込む（遅延ロード）。
+// バージョンを明示指定し、unpkgの未指定URL解決による余分なリダイレクト往復も避ける。
+let __qrLibPromise = null;
+function loadQrLibrary() {
+  if (window.Html5Qrcode) return Promise.resolve();
+  if (__qrLibPromise) return __qrLibPromise;
+  __qrLibPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';
+    script.onload = () => resolve();
+    script.onerror = () => { __qrLibPromise = null; reject(new Error('QRライブラリの読み込みに失敗しました')); };
+    document.body.appendChild(script);
+  });
+  return __qrLibPromise;
+}
+
+// 施策データの取得は、画像や外部ライブラリなど他リソースの読み込み完了を待たず、
+// DOM構築が終わり次第すぐ開始する（window.onloadだと全リソース待ちになり起動が遅くなるため）。
+document.addEventListener('DOMContentLoaded', () => {
   google.script.run.withSuccessHandler(list => {
     masterData = list;
 
@@ -206,7 +224,7 @@ window.onload = () => {
   }).withFailureHandler(err => {
     document.getElementById('initialLoader').innerHTML = `<div style="color:red; font-weight:bold;">通信エラーが発生しました。<br>リロードしてください。</div>`;
   }).getPromoList();
-};
+});
 
 document.addEventListener('click', (e) => {
   const menu = document.getElementById('deptMenu');
@@ -333,16 +351,22 @@ function janSearch() {
 
 function startScanner() {
   stopScanner();
-  html5QrCode = new Html5Qrcode('reader');
-  html5QrCode.start(
-    { facingMode: 'environment' },
-    { fps: 15, qrbox: { width: 250, height: 150 } },
-    (decodedText) => {
-      if (navigator.vibrate) navigator.vibrate(100);
-      execSearch(decodedText);
-    }
-  ).catch(() => {
-    const container = document.getElementById('reader');
+  const container = document.getElementById('reader');
+  if (container) container.innerHTML = `<div class="loading-spin"></div>`;
+  loadQrLibrary().then(() => {
+    html5QrCode = new Html5Qrcode('reader');
+    html5QrCode.start(
+      { facingMode: 'environment' },
+      { fps: 15, qrbox: { width: 250, height: 150 } },
+      (decodedText) => {
+        if (navigator.vibrate) navigator.vibrate(100);
+        execSearch(decodedText);
+      }
+    ).catch(() => {
+      if (container) container.innerHTML = `<div style="color:#ff6b6b; text-align:center; padding:30px 15px; font-size:12px; font-weight:bold; line-height:1.6;">カメラを起動できませんでした。<br>権限を確認するか、手入力をご利用ください。</div>`;
+      setTimeout(() => { const el = document.getElementById('manualJan'); if (el) el.focus(); }, 300);
+    });
+  }).catch(() => {
     if (container) container.innerHTML = `<div style="color:#ff6b6b; text-align:center; padding:30px 15px; font-size:12px; font-weight:bold; line-height:1.6;">カメラを起動できませんでした。<br>権限を確認するか、手入力をご利用ください。</div>`;
     setTimeout(() => { const el = document.getElementById('manualJan'); if (el) el.focus(); }, 300);
   });
