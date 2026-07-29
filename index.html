@@ -92,12 +92,31 @@ header { background: var(--point); color: white; padding: 8px 12px; display: fle
 const API_BASE_URL = "https://script.google.com/a/macros/trial-net.co.jp/s/AKfycbwxuAzDfGtI8dwMq7vxQP5TGnauY91nP5g97w7sYnCIAbJ2H950-gBjm8N0sKS8fAmq4A/exec";
 
 let __jsonpSeq = 0;
-function jsonpCall(action, params) {
+
+// 通信エラー/タイムアウトはネットワークの一時的な不調で起きることがあるため、
+// 自動で数回リトライしてから利用者にエラーを見せる（APIが success:false を返す
+// 業務エラーはリトライしても結果が変わらないので即座に失敗として扱う）。
+function jsonpCall(action, params, _attempt) {
+  const attempt = _attempt || 1;
+  const MAX_ATTEMPTS = 3;
+  return _jsonpCallOnce(action, params).catch((err) => {
+    if (attempt < MAX_ATTEMPTS && err && err.__transient) {
+      const waitMs = 800 * attempt;
+      return new Promise((resolve) => setTimeout(resolve, waitMs))
+        .then(() => jsonpCall(action, params, attempt + 1));
+    }
+    throw err;
+  });
+}
+
+function _jsonpCallOnce(action, params) {
   return new Promise((resolve, reject) => {
     const cbName = `__jsonpCb_${action}_${Date.now()}_${__jsonpSeq++}`;
     const timeoutId = setTimeout(() => {
       cleanup();
-      reject(new Error('タイムアウトしました'));
+      const err = new Error('タイムアウトしました');
+      err.__transient = true;
+      reject(err);
     }, 20000);
 
     function cleanup() {
@@ -115,7 +134,12 @@ function jsonpCall(action, params) {
     const qs = new URLSearchParams(Object.assign({ action, callback: cbName }, params || {}));
     const script = document.createElement('script');
     script.src = `${API_BASE_URL}?${qs.toString()}`;
-    script.onerror = () => { cleanup(); reject(new Error('通信エラーが発生しました')); };
+    script.onerror = () => {
+      cleanup();
+      const err = new Error('通信エラーが発生しました');
+      err.__transient = true;
+      reject(err);
+    };
     document.body.appendChild(script);
   });
 }
